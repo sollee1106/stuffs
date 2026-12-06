@@ -127,6 +127,15 @@ main.app{max-width:680px;margin:0 auto;padding:6px 14px calc(100px + env(safe-ar
 .recal-prev{font-size:13px;color:var(--ink-2);margin-top:8px;min-height:19px}
 .recal-prev b{font-family:var(--font-num);font-size:17px;color:var(--ink)}
 .recal .btn-row{padding:10px 0 0}
+.tm-next{margin:12px 16px 0;padding:12px 14px;border-radius:14px;background:var(--surface-2);font-size:13px;line-height:1.45;color:var(--ink-2)}
+.tm-next.ask{background:var(--accent-soft)}
+.tm-next-title{font-weight:700;font-size:14px;color:var(--ink);margin-bottom:2px}
+.tm-next.ask .tm-next-title{color:var(--accent)}
+.tm-next b{font-family:var(--font-num);font-size:17px;color:var(--ink);font-weight:700}
+.tm-next p{margin:0}
+.tm-next .btn-row{padding:10px 0 0}
+.tm-next .link-btn{padding:4px 0 0;font-size:13px}
+.tm-hint{display:block;margin-top:6px;font-size:13px;color:var(--ink-2)}
 
 /* sessions (shared by cards and history) */
 .lift-name{font-family:var(--font-num);font-weight:700;font-size:27px;line-height:1.05}
@@ -315,6 +324,9 @@ select.field{padding-right:6px}
    Each lift moves through its own weeks: logging a session moves that lift
    to its next week. Recalibrating sets a new TM and restarts the lift at
    week 1 of a new cycle; earlier sessions keep the weights you lifted.
+   After week 3, reps on the 1+ set suggest the next cycle's TM (drop 10%,
+   hold, usual increment or double); accepting it only changes cycles that
+   haven't started.
    ============================================================ */
 
 const LS_STATE = 't531.state.v1';
@@ -489,10 +501,45 @@ function lastLogged(st, lift) {
   return best;
 }
 const successor = p => !p ? { c: 1, w: 1 } : p.w < 4 ? { c: p.c, w: p.w + 1 } : { c: p.c + 1, w: 1 };
+/* A training max entry with `adj` comes from the week-3 suggestion: it changes
+   the next cycle's training max but, unlike a recalibration, doesn't restart
+   the lift (the deload week still comes first). */
+const isAdj = o => !!o && typeof o === 'object' && !!o.adj;
 function latestRestart(st, lift) {
   let rc = 0;
-  for (const k in st.tm) { const p = k.split('|'); if (p[0] === lift.id && tmOverride(st, lift.id, +p[1]) != null) rc = Math.max(rc, +p[1]); }
+  for (const k in st.tm) { const p = k.split('|'); if (p[0] === lift.id && !isAdj(st.tm[k]) && tmOverride(st, lift.id, +p[1]) != null) rc = Math.max(rc, +p[1]); }
   return rc;
+}
+/* Next cycle's training max from reps on the week-3 (5/3/1) top set:
+   0 reps -> drop 10% (Wendler's reset), 1-2 -> hold, 3-9 -> the usual
+   increment, 10+ -> double increment. Only offered until the next cycle
+   starts, and never over a manual recalibration. */
+function tmBand(reps) { return reps >= 10 ? 'double' : reps >= 3 ? 'normal' : reps >= 1 ? 'hold' : 'reset'; }
+function tmSuggestion(st, lift) {
+  let c = 0;
+  for (const k in st.log) {
+    const p = parseKey(k), e = st.log[k];
+    if (p.id === lift.id && p.w === 3 && e && e.reps != null && e.reps !== '' && isFinite(+e.reps)) c = Math.max(c, p.c);
+  }
+  if (!c) return null;
+  for (const k in st.log) { const p = parseKey(k); if (p.id === lift.id && p.c > c && isLogged(st.log[k])) return null; }
+  for (const k in st.tm) {
+    const [id, kc] = k.split('|');
+    if (id !== lift.id || +kc <= c || tmOverride(st, id, +kc) == null) continue;
+    if (+kc > c + 1 || !isAdj(st.tm[k])) return null;
+  }
+  const e = st.log[key(lift.id, c, 3)];
+  const reps = Math.max(0, Math.round(+e.reps));
+  const wt = e.w != null ? +e.w : setWeights(st, lift, c, 3)[2];
+  const base = tmFor(st, lift, c), inc = +lift.inc || 0;
+  const band = tmBand(reps);
+  const raw = band === 'reset' ? base * 0.9 : band === 'hold' ? base : band === 'double' ? base + 2 * inc : base + inc;
+  const proposed = Math.round(raw * 10) / 10;
+  const current = tmFor(st, lift, c + 1);
+  const adjKey = `${lift.id}|${c + 1}`;
+  const applied = Math.abs(proposed - current) < 0.05;
+  return { c, reps, wt, e1: e1rm(wt, reps, st.settings.formula), base, inc, band, proposed, current, applied,
+    kept: !applied && e.tmKept === reps, hasAdj: isAdj(st.tm[adjKey]), adjKey, k: key(lift.id, c, 3) };
 }
 function nextFor(st, lift) {
   const s = successor(lastLogged(st, lift));
@@ -666,6 +713,7 @@ function liftCard(lift) {
       const need = repsToBeat(ws[2], best);
       if (need && need <= 10) h += `<div class="beat"><b>${need}+ reps</b> on the last set beats your best estimated 1RM (${r0(best)}).</div>`;
     }
+    if (ui.recal !== lift.id) { const sg = tmSuggestion(S, lift); if (sg) h += tmNextBox(lift, sg); }
     if (ui.recal === lift.id) h += recalForm(lift);
     else h += `<div class="card-actions">
       <button class="btn primary" data-act="start" data-id="${esc(lift.id)}">Log session</button>
@@ -674,6 +722,33 @@ function liftCard(lift) {
     </div>`;
   }
   return h + `</article>`;
+}
+function tmNextBox(lift, sg) {
+  const id = esc(lift.id), unit = esc(S.settings.unit);
+  const set = `Week 3 was ${fmt(sg.wt)} × ${sg.reps}${sg.e1 != null ? `, estimated 1RM ${r0(sg.e1)}` : ''}.`;
+  const nextC = sg.c + 1;
+  if (sg.applied || sg.kept) {
+    const tm = sg.applied ? sg.proposed : sg.current;
+    const why = sg.applied
+      ? { normal: `On plan, so the usual +${fmt(sg.inc)}.`, hold: 'Held, since it was 1 or 2 reps.', reset: 'Dropped 10% after the missed set.', double: `Ahead of plan, so +${fmt(2 * sg.inc)}.` }[sg.band]
+      : 'You kept the usual progression.';
+    const link = sg.applied
+      ? (sg.hasAdj ? `<button class="link-btn" data-act="tm-undo" data-id="${id}">Undo</button>` : '')
+      : `<button class="link-btn" data-act="tm-accept" data-id="${id}">Use ${r0(sg.proposed)} instead</button>`;
+    return `<div class="tm-next"><div class="tm-next-title">Cycle ${nextC} training max <b>${r0(tm)}</b> ${unit}</div><p>${set} ${why}</p>${link}</div>`;
+  }
+  const msg = {
+    reset: `Missed the 1+ set, so the suggestion is Wendler's reset: drop 10% to <b>${r0(sg.proposed)}</b>.`,
+    hold: `1 or 2 reps is below plan, so the suggestion is to hold at <b>${r0(sg.proposed)}</b> instead of going to ${r0(sg.current)}.`,
+    double: `10 or more reps means the training max is light, so the suggestion is +${fmt(2 * sg.inc)} to <b>${r0(sg.proposed)}</b> instead of ${r0(sg.current)}.`,
+    normal: `That's on plan, so the suggestion is the usual +${fmt(sg.inc)} to <b>${r0(sg.proposed)}</b> instead of ${r0(sg.current)}.`,
+  }[sg.band];
+  const wk1 = WEEKS[0].pcts.map(p => fmt(mround(sg.proposed * p, +S.settings.round))).join(', ');
+  const use = { reset: `Drop to ${r0(sg.proposed)}`, hold: `Hold at ${r0(sg.proposed)}` }[sg.band] || `Use ${r0(sg.proposed)}`;
+  return `<div class="tm-next ask"><div class="tm-next-title">Cycle ${nextC} training max</div>
+    <p>${set} ${msg} Week 1 would be ${wk1}.</p>
+    <div class="btn-row"><button class="btn primary small" data-act="tm-accept" data-id="${id}">${use}</button><button class="btn small" data-act="tm-keep" data-id="${id}">Keep ${r0(sg.current)}</button></div>
+  </div>`;
 }
 function recalForm(lift) {
   const id = esc(lift.id), unit = esc(S.settings.unit);
@@ -747,6 +822,13 @@ function sessionBody(lift, c, w, ctx) {
     } else {
       result = `Log your reps here to start tracking estimated 1RM.`;
     }
+    if (w === 3 && has) {
+      const sg = tmSuggestion(S, lift);
+      if (sg && sg.c === c) {
+        const t = { reset: `drop 10% to ${r0(sg.proposed)}`, hold: `hold at ${r0(sg.proposed)}`, normal: `+${fmt(sg.inc)} to ${r0(sg.proposed)}`, double: `+${fmt(2 * sg.inc)} to ${r0(sg.proposed)}` }[sg.band];
+        result += `<span class="tm-hint">Suggested next cycle training max: ${t}.</span>`;
+      }
+    }
     h += `<div class="amrap">
       <div class="amrap-top">
         <div class="amrap-label">Reps on the last set<small>${fmt(top)} ${esc(S.settings.unit)}, aim for ${wk.reps[2]} or more</small></div>
@@ -801,7 +883,8 @@ function recalsFor(lift) {
     const [id, c] = k.split('|');
     if (id !== lift.id || tmOverride(S, id, +c) == null) continue;
     const o = S.tm[k];
-    out.push({ c: +c, tm: tmOverride(S, id, +c), w: typeof o === 'object' ? o.w : null, r: typeof o === 'object' ? o.r : null, date: typeof o === 'object' ? o.date : null, k });
+    out.push({ c: +c, tm: tmOverride(S, id, +c), w: typeof o === 'object' ? o.w : null, r: typeof o === 'object' ? o.r : null, date: typeof o === 'object' ? o.date : null, k,
+      adj: isAdj(o) ? o.adj : null, from: isAdj(o) && o.from && typeof o.from === 'object' ? o.from : null });
   }
   return out.sort((a, b) => a.c - b.c);
 }
@@ -849,6 +932,16 @@ function historyList(lift) {
       const r = it.r;
       const laterLogged = items.some(x => x.kind === 'set' && x.c >= r.c);
       const laterRecal = items.some(x => x.kind === 'recal' && x.c > r.c);
+      if (r.adj) {
+        const label = { reset: 'Dropped 10%', hold: 'Held', double: 'Double increment', normal: 'Usual increment' }[r.adj] || '';
+        h += `<li class="hrow"><div class="recal-row">
+          <div><div class="h-title">Training max adjusted</div>
+          <div class="h-sub">${r.date ? esc(fmtDate(r.date)) + ', ' : ''}cycle ${r.c}${r.from ? `, from week 3 at ${esc(fmt(r.from.w))} × ${esc(r.from.r)}` : ''}</div>
+          ${!laterLogged && !laterRecal ? `<button class="link-btn" data-act="tm-undo" data-k="${esc(r.k)}">Undo</button>` : ''}</div>
+          <div class="h-right"><div class="h-main">TM ${r0(r.tm)}</div><div class="h-sub">${esc(label)}</div></div>
+        </div></li>`;
+        continue;
+      }
       h += `<li class="hrow"><div class="recal-row">
         <div><div class="h-title">${r.w ? 'Recalibrated' : 'Training max set'}</div>
         <div class="h-sub">${r.date ? esc(fmtDate(r.date)) + ', ' : ''}cycle ${r.c} restarts at week 1</div>
@@ -1136,6 +1229,28 @@ const actions = {
     ui.recal = null; delete ui.pin[id];
     commit('tm');
     toast(`${lift.name} restarts at week 1, training max ${r0(e1 * S.settings.tmPct)}`);
+  },
+  'tm-accept': el => {
+    const lift = liftById(el.dataset.id), sg = lift && tmSuggestion(S, lift);
+    if (!sg) return;
+    if (Math.abs(sg.proposed - (sg.base + sg.inc)) < 0.05) { if (sg.hasAdj) delete S.tm[sg.adjKey]; }
+    else S.tm[sg.adjKey] = { tm: sg.proposed, adj: sg.band, from: { c: sg.c, w: sg.wt, r: sg.reps }, date: todayISO() };
+    commit('tm');
+    toast(`${lift.name}: cycle ${sg.c + 1} training max ${r0(sg.proposed)}`);
+  },
+  'tm-keep': el => {
+    const lift = liftById(el.dataset.id), sg = lift && tmSuggestion(S, lift);
+    if (!sg) return;
+    updateEntry(sg.k, e => { e.tmKept = sg.reps; });
+    toast(`${lift.name}: cycle ${sg.c + 1} training max stays ${r0(sg.current)}`);
+  },
+  'tm-undo': el => {
+    let k = el.dataset.k;
+    if (!k) { const lift = liftById(el.dataset.id), sg = lift && tmSuggestion(S, lift); k = sg && sg.hasAdj ? sg.adjKey : null; }
+    if (!k || !isAdj(S.tm[k])) return;
+    if (!confirm('Undo this training max change? That cycle goes back to the usual increment.')) return;
+    delete S.tm[k];
+    commit('tm');
   },
   'recal-undo': el => {
     if (!confirm('Undo this recalibration? The lift goes back to its earlier training max.')) return;

@@ -4,6 +4,7 @@ A small web app version of my Wendler 5/3/1 spreadsheet ("Bigger Sol 2026"). It 
 
 - **Up next**: one card per lift with the next three set weights, training max and Boring But Big. Tap **Log session** for plate loading, the AMRAP rep counter with live estimated 1RM, BBB sets and notes; **Done** moves that lift to its next week.
 - **Recalibrate**: enter a set you can do now (weight × reps). The training max resets to 90% of its estimated 1RM and the lift restarts at week 1. Past sessions keep the weights you lifted.
+- **Next cycle's training max**: after week 3, the reps on the 95% × 1+ set suggest the next cycle's training max. 0 reps: drop 10% (Wendler's reset). 1–2 reps: hold. 3–9 reps: the usual increment. 10+ reps: double increment. Only the week-3 set counts. Tap to accept or keep the usual increment. It only changes cycles that haven't started, the deload still comes first, and it can be undone from History.
 - **History**: estimated 1RM against training max for each lift (recalibrations marked), and every session, editable.
 - **Settings**: TM %, BBB %, rounding, bar and plates, increments, sync, backup and CSV export.
 
